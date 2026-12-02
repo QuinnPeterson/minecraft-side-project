@@ -39,19 +39,22 @@ public sealed class BlockUpdateService : IDisposable
     private volatile bool _running;
     private int _tickCounter;
     private readonly Random _random = new();
+    private readonly bool _ultraWarm;
 
     public BlockUpdateService(
         World world,
         object worldSync,
         Action<BlockChange> broadcast,
         Action<string> log,
-        Action<Minecraft.Shared.Entities.EntityType, float, float, float, int, byte>? spawnEntity = null)
+        Action<Minecraft.Shared.Entities.EntityType, float, float, float, int, byte>? spawnEntity = null,
+        bool ultraWarm = false)
     {
         _world = world;
         _worldSync = worldSync;
         _broadcast = broadcast;
         _log = log;
         _spawnEntity = spawnEntity;
+        _ultraWarm = ultraWarm;
         _running = true;
         _thread = new Thread(Run)
         {
@@ -157,7 +160,7 @@ public sealed class BlockUpdateService : IDisposable
                 if (_world.SetBlock(change.X, change.Y, change.Z, change.Block))
                 {
                     changes.Add(change);
-                    Activate(change.X, change.Y, change.Z);
+                    ActivateNeighbors(change.X, change.Y, change.Z);
 
                     if (change.Block == BlockId.Fire)
                     {
@@ -222,6 +225,16 @@ public sealed class BlockUpdateService : IDisposable
 
         if (BlockRegistry.IsFluid(block))
         {
+            if (BlockRegistry.IsLava(block))
+            {
+                var gate = _ultraWarm ? 2 : 4;
+                if (_tickCounter % gate != 0)
+                {
+                    Activate(x, y, z);
+                    return;
+                }
+            }
+
             DoAutomata(changes, x, y, z);
             return;
         }
@@ -324,293 +337,390 @@ public sealed class BlockUpdateService : IDisposable
         }
 
         var current = _world.GetBlock(x, y, z);
-
         if (!BlockRegistry.IsFluid(current))
         {
             return;
         }
 
-        var coords = new Coordinates3D(x, y, z);
-        var previousLevel = Math.Max(BlockRegistry.FluidLevel(current), 0);
+        var water = BlockRegistry.IsWater(current);
+        var depth = GetFluidDepth(current);
 
-        var inward = DetermineInwardFlow(coords);
-        var outward = DetermineOutwardFlow(coords, previousLevel);
+        var dropOff = water ? 1 : (_ultraWarm ? 1 : 2);
 
-        // Flowing down takes priority for non-source fluid.
-        if (outward.Length == 1 &&
-            outward[0].TargetBlock == coords + Coordinates3D.Down &&
-            previousLevel != 0)
+        var becomeStatic = true;
+        if (depth > 0)
         {
-            FlowOutward(changes, outward[0]);
-            return;
-        }
+            var highest = -100;
+            var maxCount = 0;
+            highest = GetHighest(x - 1, y, z, highest, water, ref maxCount);
+            highest = GetHighest(x + 1, y, z, highest, water, ref maxCount);
+            highest = GetHighest(x, y, z - 1, highest, water, ref maxCount);
+            highest = GetHighest(x, y, z + 1, highest, water, ref maxCount);
 
-        var maxDepletion = BlockRegistry.IsLava(current) ? LavaMaximumFluidDepletion : MaximumFluidDepletion;
-
-        // Inward flow (neighboring fluid levels feeding this cell).
-        if (inward > maxDepletion)
-        {
-            SetBlock(changes, x, y, z, BlockId.Air);
-            return;
-        }
-
-        if (inward != previousLevel)
-        {
-            SetBlock(
-                changes,
-                x,
-                y,
-                z,
-                BlockRegistry.IsLava(current)
-                    ? BlockRegistry.LavaBlockForLevel(inward)
-                    : BlockRegistry.WaterBlockForLevel(inward));
-
-            if (inward == 0 && previousLevel != 0)
+            var newDepth = highest + dropOff;
+            if (newDepth >= 8 || highest < 0)
             {
-                // Became a source block; neighbors should re-evaluate next tick.
-                ActivateNeighbors(x, y, z);
-                return;
+                newDepth = -1;
+            }
+
+            var aboveDepth = GetFluidDepthAt(x, y + 1, z, water);
+            if (aboveDepth >= 0)
+            {
+                newDepth = aboveDepth >= 8 ? aboveDepth : aboveDepth + 8;
+            }
+
+            if (maxCount >= 2 && water)
+            {
+                var below = _world.GetBlock(x, y - 1, z);
+                if (IsSolidBlocking(below))
+                {
+                    newDepth = 0;
+                }
+                else if (BlockRegistry.IsWater(below) && GetFluidDepth(below) == 0)
+                {
+                    newDepth = 0;
+                }
+            }
+
+            // Lava drains slower via tick gating, not random resistance, to avoid decay deadlocks.
+
+            if (newDepth != depth)
+            {
+                depth = newDepth;
+                if (depth < 0)
+                {
+                    SetFluidBlock(changes, x, y, z, BlockId.Air, water);
+                }
+                else
+                {
+                    SetFluidBlock(changes, x, y, z, FluidBlockForDepth(depth, water), water);
+                    Activate(x, y, z);
+                }
+            }
+            else if (becomeStatic)
+            {
+                // No static tile type in this engine; leaving inactive is equivalent.
             }
         }
-
-        // Outward flow.
-        foreach (var flow in outward)
+        else
         {
-            FlowOutward(changes, flow);
+            // Source: stable unless neighbors change.
+        }
+
+        if (CanSpreadTo(x, y - 1, z, water))
+        {
+            var downDepth = depth >= 8 ? depth : depth + 8;
+            TrySpreadTo(changes, x, y - 1, z, downDepth, water);
+        }
+        else if (depth >= 0 && (depth == 0 || IsWaterBlocking(x, y - 1, z, water)))
+        {
+            var spreads = GetSpread(x, y, z, water);
+            var neighborDepth = depth >= 8 ? 1 : depth + dropOff;
+            if (neighborDepth >= 8)
+            {
+                return;
+            }
+
+            if (spreads[0]) TrySpreadTo(changes, x - 1, y, z, neighborDepth, water);
+            if (spreads[1]) TrySpreadTo(changes, x + 1, y, z, neighborDepth, water);
+            if (spreads[2]) TrySpreadTo(changes, x, y, z - 1, neighborDepth, water);
+            if (spreads[3]) TrySpreadTo(changes, x, y, z + 1, neighborDepth, water);
         }
     }
 
-    private byte DetermineInwardFlow(Coordinates3D coords)
+    private int GetHighest(int x, int y, int z, int current, bool water, ref int maxCount)
     {
-        var currentLevel = Math.Max(BlockRegistry.FluidLevel(_world.GetBlock(coords.X, coords.Y, coords.Z)), 0);
-
-        var upBlock = GetBlock(coords + Coordinates3D.Up);
-
-        if (BlockRegistry.IsFluid(upBlock))
+        var d = GetFluidDepthAt(x, y, z, water);
+        if (d < 0)
         {
-            return (byte)currentLevel;
+            return current;
         }
 
-        if (currentLevel == 0)
+        if (d == 0)
         {
-            return 0;
+            maxCount++;
         }
 
-        byte highestNeighboringFluid = 15;
-        var neighboringSourceBlocks = 0;
-
-        foreach (var neighbor in Neighbors(coords))
+        if (d >= 8)
         {
-            var neighborBlock = GetBlock(neighbor);
+            d = 0;
+        }
 
-            if (!BlockRegistry.IsFluid(neighborBlock))
+        return current < 0 || d < current ? d : current;
+    }
+
+    private bool[] GetSpread(int x, int y, int z, bool water)
+    {
+        var dist = new int[4];
+        var result = new bool[4];
+
+        for (var d = 0; d < 4; d++)
+        {
+            dist[d] = 1000;
+            var xx = x;
+            var zz = z;
+            if (d == 0) xx--;
+            if (d == 1) xx++;
+            if (d == 2) zz--;
+            if (d == 3) zz++;
+
+            if (IsWaterBlocking(xx, y, zz, water))
             {
                 continue;
             }
 
-            var neighborLevel = Math.Max(BlockRegistry.FluidLevel(neighborBlock), 0);
-
-            if (neighborLevel < highestNeighboringFluid)
+            if (GetFluidDepthAt(xx, y, zz, water) == 0)
             {
-                highestNeighboringFluid = (byte)neighborLevel;
+                continue;
             }
 
-            if (neighborLevel == 0)
+            if (!IsWaterBlocking(xx, y - 1, zz, water))
             {
-                neighboringSourceBlocks++;
+                dist[d] = 0;
+            }
+            else
+            {
+                dist[d] = GetSlopeDistance(xx, y, zz, 1, d, water);
             }
         }
 
-        if (neighboringSourceBlocks >= 2)
+        var lowest = dist[0];
+        for (var d = 1; d < 4; d++)
         {
-            return 0;
+            if (dist[d] < lowest)
+            {
+                lowest = dist[d];
+            }
         }
 
-        if (highestNeighboringFluid > 0)
+        for (var d = 0; d < 4; d++)
         {
-            return (byte)(highestNeighboringFluid + 1);
+            result[d] = dist[d] == lowest;
         }
 
-        return (byte)currentLevel;
+        return result;
     }
 
-    private LiquidFlow[] DetermineOutwardFlow(Coordinates3D coords, int currentLevel)
+    private int GetSlopeDistance(int x, int y, int z, int pass, int from, bool water)
     {
-        var outwardFlow = new List<LiquidFlow>(5);
-
-        var water = !BlockRegistry.IsLava(_world.GetBlock(coords.X, coords.Y, coords.Z));
-
-        var below = coords + Coordinates3D.Down;
-
-        if (InBounds(below) && IsPassable(GetBlock(below)) && !BlockRegistry.IsFluid(GetBlock(below)))
+        var lowest = 1000;
+        for (var d = 0; d < 4; d++)
         {
-            outwardFlow.Add(new LiquidFlow(below, 1, water));
+            if (d == 0 && from == 1) continue;
+            if (d == 1 && from == 0) continue;
+            if (d == 2 && from == 3) continue;
+            if (d == 3 && from == 2) continue;
 
-            if (currentLevel != 0)
+            var xx = x;
+            var zz = z;
+            if (d == 0) xx--;
+            if (d == 1) xx++;
+            if (d == 2) zz--;
+            if (d == 3) zz++;
+
+            if (IsWaterBlocking(xx, y, zz, water))
             {
-                return outwardFlow.ToArray();
+                continue;
             }
-        }
 
-        var maxDepletion = water ? MaximumFluidDepletion : LavaMaximumFluidDepletion;
-        if (currentLevel >= maxDepletion)
-        {
-            return outwardFlow.ToArray();
-        }
-
-        // Find the nearest drop-off.
-        var candidateFlowPoints = new List<Coordinates3D>(4);
-        var furthest = new Coordinates3D(DropCheckDistance + 1, DropCheckDistance + 1, 0) + Coordinates3D.Down;
-        var nearestCandidate = furthest;
-
-        for (var dx = -DropCheckDistance; dx <= DropCheckDistance; dx++)
-        {
-            for (var dz = -DropCheckDistance; dz <= DropCheckDistance; dz++)
+            if (GetFluidDepthAt(xx, y, zz, water) == 0)
             {
-                if (Math.Abs(dx) + Math.Abs(dz) > DropCheckDistance)
+                continue;
+            }
+
+            if (!IsWaterBlocking(xx, y - 1, zz, water))
+            {
+                return pass;
+            }
+
+            if (pass < 4)
+            {
+                var v = GetSlopeDistance(xx, y, zz, pass + 1, d, water);
+                if (v < lowest)
                 {
-                    continue;
-                }
-
-                var check = new Coordinates3D(dx, 0, dz) + Coordinates3D.Down;
-                var target = coords + check;
-
-                if (!InBounds(target))
-                {
-                    continue;
-                }
-
-                var provider = GetBlock(target);
-
-                if (!IsPassable(provider) || BlockRegistry.IsFluid(provider))
-                {
-                    continue;
-                }
-
-                if (!LineOfSight(coords + Coordinates3D.Up, target))
-                {
-                    continue;
-                }
-
-                var distance = Math.Abs(dx) + Math.Abs(dz);
-
-                if (distance < Math.Abs(nearestCandidate.X) + Math.Abs(nearestCandidate.Z))
-                {
-                    candidateFlowPoints.Clear();
-                    nearestCandidate = check;
-                    candidateFlowPoints.Add(check);
-                }
-                else if (distance == Math.Abs(nearestCandidate.X) + Math.Abs(nearestCandidate.Z))
-                {
-                    candidateFlowPoints.Add(check);
+                    lowest = v;
                 }
             }
         }
 
-        if (nearestCandidate == furthest)
-        {
-            candidateFlowPoints.Add(new Coordinates3D(-DropCheckDistance - 1, 0, DropCheckDistance + 1) + Coordinates3D.Down);
-            candidateFlowPoints.Add(new Coordinates3D(DropCheckDistance + 1, 0, -DropCheckDistance - 1) + Coordinates3D.Down);
-            candidateFlowPoints.Add(new Coordinates3D(-DropCheckDistance - 1, 0, -DropCheckDistance - 1) + Coordinates3D.Down);
-        }
-
-        candidateFlowPoints.Add(nearestCandidate);
-
-        foreach (var location in candidateFlowPoints)
-        {
-            var clamped = new Coordinates3D(
-                Math.Clamp(location.X, -1, 1),
-                0,
-                Math.Clamp(location.Z, -1, 1));
-
-            var xCheck = coords + new Coordinates3D(clamped.X, 0, 0);
-            var zCheck = coords + new Coordinates3D(0, 0, clamped.Z);
-
-            var xBlock = GetBlock(xCheck);
-            var zBlock = GetBlock(zCheck);
-
-            if (IsPassable(xBlock) && !BlockRegistry.IsFluid(xBlock))
-            {
-                if (!outwardFlow.Any(f => f.TargetBlock == xCheck))
-                {
-                    outwardFlow.Add(new LiquidFlow(xCheck, (byte)(currentLevel + 1), water));
-                }
-            }
-
-            if (IsPassable(zBlock) && !BlockRegistry.IsFluid(zBlock))
-            {
-                if (!outwardFlow.Any(f => f.TargetBlock == zCheck))
-                {
-                    outwardFlow.Add(new LiquidFlow(zCheck, (byte)(currentLevel + 1), water));
-                }
-            }
-        }
-
-        // Occasionally the nearest candidate hole is not acceptable, but there
-        // is space immediately next to the block.
-        if (outwardFlow.Count == 0 && !BlockRegistry.IsFluid(GetBlock(below)))
-        {
-            foreach (var neighbor in Neighbors(coords))
-            {
-                var block = GetBlock(neighbor);
-
-                if (IsPassable(block) && !BlockRegistry.IsFluid(block))
-                {
-                    outwardFlow.Add(new LiquidFlow(neighbor, (byte)(currentLevel + 1), water));
-                }
-            }
-        }
-
-        return outwardFlow.ToArray();
+        return lowest;
     }
 
-    private void FlowOutward(List<BlockChange> changes, LiquidFlow flow)
+    private void TrySpreadTo(List<BlockChange> changes, int x, int y, int z, int depth, bool water)
     {
-        if (!_world.InBounds(flow.TargetBlock.X, flow.TargetBlock.Y, flow.TargetBlock.Z))
+        if (!_world.InBounds(x, y, z))
         {
             return;
         }
 
-        var targetBlock = GetBlock(flow.TargetBlock);
+        var old = _world.GetBlock(x, y, z);
 
-        // Water-lava interactions (Minecraft): water + lava source = obsidian,
-        // lava + water = stone/cobblestone.
-        if (BlockRegistry.IsFluid(targetBlock))
+        if (BlockRegistry.IsFluid(old))
         {
-            if (flow.Water && BlockRegistry.IsLava(targetBlock))
+            if (water && BlockRegistry.IsLava(old))
             {
-                var result = targetBlock == BlockId.Lava ? BlockId.Obsidian : BlockId.Cobblestone;
-                SetBlock(changes, flow.TargetBlock.X, flow.TargetBlock.Y, flow.TargetBlock.Z, result);
-                ActivateNeighbors(flow.TargetBlock.X, flow.TargetBlock.Y, flow.TargetBlock.Z);
-            }
-            else if (!flow.Water && BlockRegistry.IsWater(targetBlock))
-            {
-                SetBlock(changes, flow.TargetBlock.X, flow.TargetBlock.Y, flow.TargetBlock.Z, BlockId.Stone);
-                ActivateNeighbors(flow.TargetBlock.X, flow.TargetBlock.Y, flow.TargetBlock.Z);
+                var result = old == BlockId.Lava ? BlockId.Obsidian : BlockId.Cobblestone;
+                SetFluidBlock(changes, x, y, z, result, water);
+                return;
             }
 
+            if (!water && BlockRegistry.IsWater(old))
+            {
+                SetFluidBlock(changes, x, y, z, BlockId.Stone, water);
+                return;
+            }
+
             return;
         }
 
-        if (!IsPassable(targetBlock))
+        if (!CanSpreadTo(x, y, z, water))
         {
             return;
         }
 
-        var maxDepletion = flow.Water ? MaximumFluidDepletion : LavaMaximumFluidDepletion;
-        var level = Math.Min((int)flow.Level, maxDepletion);
-        var block = flow.Water
-            ? BlockRegistry.WaterBlockForLevel(level)
-            : BlockRegistry.LavaBlockForLevel(level);
+        if (old != BlockId.Air && !BlockRegistry.IsPlant(old))
+        {
+            // Solids should not be replaced here; CanSpreadTo already filters.
+            return;
+        }
 
-        SetBlock(
-            changes,
-            flow.TargetBlock.X,
-            flow.TargetBlock.Y,
-            flow.TargetBlock.Z,
-            block);
+        SetFluidBlock(changes, x, y, z, FluidBlockForDepth(depth, water), water);
+    }
 
-        Activate(flow.TargetBlock.X, flow.TargetBlock.Y, flow.TargetBlock.Z);
+    private bool CanSpreadTo(int x, int y, int z, bool water)
+    {
+        if (!_world.InBounds(x, y, z))
+        {
+            return false;
+        }
+
+        var target = _world.GetBlock(x, y, z);
+        if (water ? BlockRegistry.IsWater(target) : BlockRegistry.IsLava(target))
+        {
+            return false;
+        }
+
+        if (BlockRegistry.IsLava(target))
+        {
+            return true; // water-lava interaction handled in TrySpreadTo
+        }
+
+        if (BlockRegistry.IsWater(target))
+        {
+            return true;
+        }
+
+        return !IsWaterBlocking(x, y, z, water);
+    }
+
+    private bool IsWaterBlocking(int x, int y, int z, bool water)
+    {
+        if (!_world.InBounds(x, y, z))
+        {
+            return true;
+        }
+
+        var block = _world.GetBlock(x, y, z);
+        if (block == BlockId.Air)
+        {
+            return false;
+        }
+
+        if (water ? BlockRegistry.IsWater(block) : BlockRegistry.IsLava(block))
+        {
+            return false;
+        }
+
+        if (BlockRegistry.IsPlant(block))
+        {
+            return false;
+        }
+
+        return !IsPassable(block);
+    }
+
+    private bool IsSolidBlocking(BlockId block) =>
+        block != BlockId.Air && !BlockRegistry.IsFluid(block) && !BlockRegistry.IsPlant(block) && !IsPassable(block);
+
+    private int GetFluidDepthAt(int x, int y, int z, bool water)
+    {
+        if (!_world.InBounds(x, y, z))
+        {
+            return -1;
+        }
+
+        var block = _world.GetBlock(x, y, z);
+        var isSame = water ? BlockRegistry.IsWater(block) : BlockRegistry.IsLava(block);
+        if (!isSame)
+        {
+            return -1;
+        }
+
+        return GetFluidDepth(block);
+    }
+
+    private static int GetFluidDepth(BlockId block)
+    {
+        if (block == BlockId.WaterFalling || block == BlockId.LavaFalling)
+        {
+            return 8;
+        }
+
+        var level = BlockRegistry.FluidLevel(block);
+        if (level < 0)
+        {
+            return -1;
+        }
+
+        return level; // 0 source, 1-7 flowing
+    }
+
+    private static BlockId FluidBlockForDepth(int depth, bool water)
+    {
+        if (depth < 0)
+        {
+            return BlockId.Air;
+        }
+
+        if (depth >= 8)
+        {
+            return water ? BlockId.WaterFalling : BlockId.LavaFalling;
+        }
+
+        return water ? BlockRegistry.WaterBlockForLevel(depth) : BlockRegistry.LavaBlockForLevel(depth);
+    }
+
+    private void SetFluidBlock(List<BlockChange> changes, int x, int y, int z, BlockId block, bool water)
+    {
+        if (!_world.InBounds(x, y, z))
+        {
+            return;
+        }
+
+        var old = _world.GetBlock(x, y, z);
+        if (old == block)
+        {
+            return;
+        }
+
+        // Lava flowing into water or water into lava: convert.
+        if (BlockRegistry.IsFluid(old))
+        {
+            if (water && BlockRegistry.IsLava(old))
+            {
+                var result = old == BlockId.Lava ? BlockId.Obsidian : BlockId.Cobblestone;
+                SetBlock(changes, x, y, z, result);
+                return;
+            }
+
+            if (!water && BlockRegistry.IsWater(old))
+            {
+                SetBlock(changes, x, y, z, BlockId.Stone);
+                return;
+            }
+        }
+
+        SetBlock(changes, x, y, z, block);
     }
 
     private void SetBlock(List<BlockChange> changes, int x, int y, int z, BlockId block)
@@ -630,52 +740,6 @@ public sealed class BlockUpdateService : IDisposable
             changes.Add(new BlockChange(x, y, z, block));
             ActivateNeighbors(x, y, z);
         }
-    }
-
-    private static BlockId LevelToBlock(int level)
-    {
-        if (level <= 0)
-        {
-            return BlockId.Water;
-        }
-
-        if (level > MaximumFluidDepletion)
-        {
-            return BlockId.Air;
-        }
-
-        return (BlockId)((int)BlockId.WaterFlow1 + level - 1);
-    }
-
-    private bool LineOfSight(Coordinates3D from, Coordinates3D to)
-    {
-        var candidate = from;
-        var direction = to - from;
-        direction.Clamp(1);
-
-        do
-        {
-            var z = candidate.Z;
-
-            do
-            {
-                var block = GetBlock(candidate);
-
-                if (!IsPassable(block))
-                {
-                    return false;
-                }
-
-                candidate.Z += direction.Z;
-            }
-            while (to.Z != candidate.Z);
-
-            candidate.Z = z;
-            candidate.X += direction.X;
-        }
-        while (to.X != candidate.X);
-
-        return true;
     }
 
     private BlockId GetBlock(Coordinates3D coords)

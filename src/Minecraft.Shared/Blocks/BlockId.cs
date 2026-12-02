@@ -90,6 +90,7 @@ public enum BlockId : ushort
     LavaFlow5 = 239,
     LavaFlow6 = 240,
     LavaFlow7 = 241,
+    LavaFalling = 208,
 
     // Growable crop stages.
     Wheat1 = 210,

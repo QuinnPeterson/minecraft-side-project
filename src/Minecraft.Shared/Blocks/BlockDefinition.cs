@@ -126,5 +126,5 @@ public sealed record BlockDefinition(
     /// even at alpha 1 because their textures contain cut-out pixels.
     /// </summary>
     public bool UsesTransparentPass =>
-        Alpha < 1f || Shape is BlockShape.Water or BlockShape.Cross or BlockShape.Glass or BlockShape.Torch;
+        Alpha < 1f || Shape is BlockShape.Cross or BlockShape.Glass or BlockShape.Torch;
 }

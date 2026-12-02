@@ -49,8 +49,9 @@ public class Game1 : Game
     private const int HotbarSlots = 9;
     private const int ItemEmptyBucket = -1;
     private const int ItemWaterBucket = -2;
+    private const int ItemLavaBucket = -4;
     private const int ItemFlintSteel = -3;
-    private static readonly int[] CreativeExtraItems = { ItemFlintSteel, ItemEmptyBucket, ItemWaterBucket };
+    private static readonly int[] CreativeExtraItems = { ItemFlintSteel, ItemEmptyBucket, ItemWaterBucket, ItemLavaBucket };
     private const int HotbarCell = 46;
     private const int InventoryColumns = 9;
     private const int InventoryCell = 48;
@@ -446,7 +447,7 @@ public class Game1 : Game
 
         if (_worldReady)
         {
-            RebuildDirtyChunks(2);
+            RebuildDirtyChunks(6);
         }
 
         if (_state == GameState.Playing)
@@ -1709,7 +1710,7 @@ public class Game1 : Game
 
         var selected = _hotbar[_selectedSlot];
 
-        // Water bucket handling.
+        // Bucket handling.
         if (selected == ItemWaterBucket)
         {
             if (BlockRegistry.IsReplaceable(existing))
@@ -1721,11 +1722,47 @@ public class Game1 : Game
             return;
         }
 
-        if (selected == ItemEmptyBucket && BlockRegistry.IsWater(existing))
+        if (selected == ItemLavaBucket)
         {
-            _network.SendBlockChange(_targetX, _targetY, _targetZ, BlockId.Air);
-            _hotbar[_selectedSlot] = ItemWaterBucket;
+            if (BlockRegistry.IsReplaceable(existing))
+            {
+                _network.SendBlockChange(placeX, placeY, placeZ, BlockId.Lava);
+                _hotbar[_selectedSlot] = ItemEmptyBucket;
+            }
+
             return;
+        }
+
+        if (selected == ItemEmptyBucket)
+        {
+            if (existing == BlockId.Water)
+            {
+                _network.SendBlockChange(placeX, placeY, placeZ, BlockId.Air);
+                _hotbar[_selectedSlot] = ItemWaterBucket;
+                return;
+            }
+
+            if (existing == BlockId.Lava)
+            {
+                _network.SendBlockChange(placeX, placeY, placeZ, BlockId.Air);
+                _hotbar[_selectedSlot] = ItemLavaBucket;
+                return;
+            }
+
+            var targeted = _world.GetBlock(_targetX, _targetY, _targetZ);
+            if (targeted == BlockId.Water)
+            {
+                _network.SendBlockChange(_targetX, _targetY, _targetZ, BlockId.Air);
+                _hotbar[_selectedSlot] = ItemWaterBucket;
+                return;
+            }
+
+            if (targeted == BlockId.Lava)
+            {
+                _network.SendBlockChange(_targetX, _targetY, _targetZ, BlockId.Air);
+                _hotbar[_selectedSlot] = ItemLavaBucket;
+                return;
+            }
         }
 
         if (selected == ItemFlintSteel)
@@ -1805,7 +1842,7 @@ public class Game1 : Game
     private void AddToSurvivalInventory(int itemId)
     {
         // Buckets are hotbar state rather than inventory stacks.
-        if (itemId == ItemEmptyBucket || itemId == ItemWaterBucket)
+        if (itemId == ItemEmptyBucket || itemId == ItemWaterBucket || itemId == ItemLavaBucket)
         {
             return;
         }
@@ -1874,6 +1911,11 @@ public class Game1 : Game
         if (slot == ItemWaterBucket)
         {
             return "Water Bucket";
+        }
+
+        if (slot == ItemLavaBucket)
+        {
+            return "Lava Bucket";
         }
 
         if (slot == ItemFlintSteel)
@@ -2158,14 +2200,22 @@ public class Game1 : Game
             return;
         }
 
-        _lighting.OnBlockChanged(change.X, change.Y, change.Z, previous, change.Block);
+        var lightChanged =
+            BlockRegistry.LightEmission(previous) != BlockRegistry.LightEmission(change.Block) ||
+            BlockRegistry.IsOpaque(previous) != BlockRegistry.IsOpaque(change.Block) ||
+            BlockRegistry.SkyAttenuation(previous) != BlockRegistry.SkyAttenuation(change.Block);
 
-        foreach (var (lightChunkX, lightChunkZ) in _lighting.ChangedChunks)
+        if (lightChanged)
         {
-            MarkDirty(lightChunkX, lightChunkZ);
-        }
+            _lighting.OnBlockChanged(change.X, change.Y, change.Z, previous, change.Block);
 
-        _lighting.ClearChangedChunks();
+            foreach (var (lightChunkX, lightChunkZ) in _lighting.ChangedChunks)
+            {
+                MarkDirty(lightChunkX, lightChunkZ);
+            }
+
+            _lighting.ClearChangedChunks();
+        }
     }
 
     private void MarkDirty(int chunkX, int chunkZ)
@@ -2962,6 +3012,12 @@ public class Game1 : Game
         if (slot == ItemWaterBucket)
         {
             DrawItemIcon("W", destination, new Color(63, 118, 228));
+            return;
+        }
+
+        if (slot == ItemLavaBucket)
+        {
+            DrawItemIcon("L", destination, new Color(226, 112, 25));
             return;
         }
 

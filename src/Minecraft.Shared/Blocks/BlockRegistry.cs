@@ -25,7 +25,7 @@ public static class BlockRegistry
         new(BlockId.Water, "Water", 0x3F76E4, IsSolid: false, IsTransparent: true,
             Alpha: 0.72f, Shape: BlockShape.Water, Texture: BlockTexture.Water),
         new(BlockId.Lava, "Lava", 0xE27019, IsSolid: false, IsTransparent: false,
-            Shape: BlockShape.Cube, Texture: BlockTexture.Lava),
+            Alpha: 1f, Shape: BlockShape.Water, Texture: BlockTexture.Lava),
         new(BlockId.Sand, "Sand", 0xD9C48A, IsSolid: true, IsTransparent: false, Texture: BlockTexture.Sand),
         new(BlockId.Gravel, "Gravel", 0x8A8580, IsSolid: true, IsTransparent: false, Texture: BlockTexture.Gravel),
         new(BlockId.GoldOre, "Gold Ore", 0x9C8B52, IsSolid: true, IsTransparent: false, Texture: BlockTexture.GoldOre),
@@ -113,19 +113,21 @@ public static class BlockRegistry
         // Flowing-lava stages, mirroring the water flow stages (source lava is
         // BlockId.Lava itself; higher stages are weaker flow).
         new(BlockId.LavaFlow1, "Flowing Lava 1", 0xE27019, IsSolid: false, IsTransparent: false,
-            Alpha: 1f, Shape: BlockShape.Cube, Texture: BlockTexture.Lava),
+            Alpha: 1f, Shape: BlockShape.Water, Texture: BlockTexture.Lava),
         new(BlockId.LavaFlow2, "Flowing Lava 2", 0xE27019, IsSolid: false, IsTransparent: false,
-            Alpha: 1f, Shape: BlockShape.Cube, Texture: BlockTexture.Lava),
+            Alpha: 1f, Shape: BlockShape.Water, Texture: BlockTexture.Lava),
         new(BlockId.LavaFlow3, "Flowing Lava 3", 0xE27019, IsSolid: false, IsTransparent: false,
-            Alpha: 1f, Shape: BlockShape.Cube, Texture: BlockTexture.Lava),
+            Alpha: 1f, Shape: BlockShape.Water, Texture: BlockTexture.Lava),
         new(BlockId.LavaFlow4, "Flowing Lava 4", 0xE27019, IsSolid: false, IsTransparent: false,
-            Alpha: 1f, Shape: BlockShape.Cube, Texture: BlockTexture.Lava),
+            Alpha: 1f, Shape: BlockShape.Water, Texture: BlockTexture.Lava),
         new(BlockId.LavaFlow5, "Flowing Lava 5", 0xE27019, IsSolid: false, IsTransparent: false,
-            Alpha: 1f, Shape: BlockShape.Cube, Texture: BlockTexture.Lava),
+            Alpha: 1f, Shape: BlockShape.Water, Texture: BlockTexture.Lava),
         new(BlockId.LavaFlow6, "Flowing Lava 6", 0xE27019, IsSolid: false, IsTransparent: false,
-            Alpha: 1f, Shape: BlockShape.Cube, Texture: BlockTexture.Lava),
+            Alpha: 1f, Shape: BlockShape.Water, Texture: BlockTexture.Lava),
         new(BlockId.LavaFlow7, "Flowing Lava 7", 0xE27019, IsSolid: false, IsTransparent: false,
-            Alpha: 1f, Shape: BlockShape.Cube, Texture: BlockTexture.Lava),
+            Alpha: 1f, Shape: BlockShape.Water, Texture: BlockTexture.Lava),
+        new(BlockId.LavaFalling, "Falling Lava", 0xE27019, IsSolid: false, IsTransparent: false,
+            Alpha: 1f, Shape: BlockShape.Water, Texture: BlockTexture.Lava),
 
         // Fire and nether portals are created by the simulation, not the palette.
         new(BlockId.Fire, "Fire", 0xFF7B21, IsSolid: false, IsTransparent: true,
@@ -221,6 +223,7 @@ public static class BlockRegistry
         table[(int)BlockId.LavaFlow5] = 15;
         table[(int)BlockId.LavaFlow6] = 15;
         table[(int)BlockId.LavaFlow7] = 15;
+        table[(int)BlockId.LavaFalling] = 15;
         table[(int)BlockId.Fire] = 15;
         table[(int)BlockId.NetherPortal] = 10;
         return table;
@@ -285,7 +288,7 @@ public static class BlockRegistry
         id >= BlockId.WaterFlow1 && id <= BlockId.WaterFlow7;
 
     public static bool IsLava(BlockId id) =>
-        id == BlockId.Lava || IsLavaFlow(id);
+        id == BlockId.Lava || id == BlockId.LavaFalling || IsLavaFlow(id);
 
     public static bool IsLavaFlow(BlockId id) =>
         id >= BlockId.LavaFlow1 && id <= BlockId.LavaFlow7;
@@ -314,7 +317,7 @@ public static class BlockRegistry
 
     /// <summary>True when a placed block may overwrite this cell.</summary>
     public static bool IsReplaceable(BlockId id) =>
-        id == BlockId.Air || IsWater(id) || IsPlant(id) ||
+        id == BlockId.Air || IsWater(id) || IsLava(id) || IsPlant(id) ||
         id == BlockId.Fire || id == BlockId.NetherPortal;
 
     /// <summary>Blocks that can catch fire from a nearby flame.</summary>
@@ -365,6 +368,16 @@ public static class BlockRegistry
         return IsWaterFlow(id) ? (int)id - (int)BlockId.WaterFlow1 + 1 : -1;
     }
 
+    public static int LavaLevel(BlockId id)
+    {
+        if (id == BlockId.Lava || id == BlockId.LavaFalling)
+        {
+            return 0;
+        }
+
+        return IsLavaFlow(id) ? (int)id - (int)BlockId.LavaFlow1 + 1 : -1;
+    }
+
     public static BlockId WaterBlockForLevel(int level)
     {
         if (level <= 0)
@@ -404,7 +417,7 @@ public static class BlockRegistry
             return (int)id - (int)BlockId.WaterFlow1 + 1;
         }
 
-        if (id == BlockId.Lava)
+        if (id == BlockId.Lava || id == BlockId.LavaFalling)
         {
             return 0;
         }
