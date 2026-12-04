@@ -35,7 +35,7 @@ the client. Other modes:
 ```
 
 The client connects to `127.0.0.1:14241` and generates a short username from the
-local account name. Change `Host` or `Port` in `src/Minecraft.Client/Game1.cs`
+local account name. Change `Host` or `Port` in `src/Minecraft.Client/GameConfig.cs`
 to point at another machine, and allow UDP `14241` through the firewall.
 
 ### Debugging

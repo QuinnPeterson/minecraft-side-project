@@ -30,7 +30,7 @@ internal static class Program
         Console.WriteLine($"Generating overworld {WorldSizeX} x {WorldHeight} x {WorldSizeZ} (seed {seed})...");
         var started = DateTime.UtcNow;
         var overworld = TerrainGenerator.Generate(WorldSizeX, WorldSizeZ, WorldHeight, seed);
-        var nether = TerrainGenerator.GenerateNether(128, 128, 128, seed);
+        var nether = NetherTerrainGenerator.Generate(128, 128, 128, seed);
         Console.WriteLine($"Terrain generated in {(DateTime.UtcNow - started).TotalSeconds:0.0}s.");
         Console.WriteLine($"Overworld spawn: {overworld.SpawnX},{overworld.SpawnY},{overworld.SpawnZ}");
         Console.WriteLine($"Nether spawn: {nether.SpawnX},{nether.SpawnY},{nether.SpawnZ}");
